@@ -1,0 +1,22 @@
+{
+  "repo": "extensions.blender.org",
+  "extensions": [
+    { "id": "poly_haven", "name": "Poly Haven Lite", "category": "CC0 Assets" },
+    { "id": "ambientCG", "name": "ambientCG Lite", "category": "CC0 Assets" },
+    { "id": "ambientcg_material_importer", "name": "AmbientCG Material Importer", "category": "CC0 Assets" },
+    { "id": "pbr_lookdev", "name": "LookDeck", "category": "PBR & Lookdev" },
+    { "id": "thebetterbaker", "name": "The Better Baker - PBR Baker", "category": "Baking" },
+    { "id": "node_arrange", "name": "Node Arrange", "category": "Shader Nodes" },
+    { "id": "antlandscape", "name": "A.N.T.Landscape", "category": "World Generation" },
+    { "id": "sun_position", "name": "Sun Position", "category": "Lighting" },
+    { "id": "extra_mesh_objects", "name": "Extra Mesh Objects", "category": "Modeling" },
+    { "id": "bool_tool", "name": "Bool Tool", "category": "Hard Surface" },
+    { "id": "looptools", "name": "LoopTools", "category": "Modeling" }
+  ],
+  "builtin_addons": [
+    "node_wrangler"
+  ],
+  "local_addons": [
+    "blender_mcp"
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "name": "Hunyuan3D-2",
+  "purpose": "Local Image-to-3D mesh generation (.glb) for Blender / UE5 pipelines (free, offline, zero API credits)",
+  "upstream_repo": "https://github.com/Tencent-Hunyuan/Hunyuan3D-2",
+  "huggingface_models": {
+    "single_view": {
+      "repo_id": "tencent/Hunyuan3D-2",
+      "url": "https://huggingface.co/tencent/Hunyuan3D-2",
+      "subfolders": [
+        "hunyuan3d-dit-v2-0",
+        "hunyuan3d-vae-v2-0"
+      ],
+      "files": [
+        "hunyuan3d-dit-v2-0/config.yaml",
+        "hunyuan3d-dit-v2-0/model.fp16.safetensors",
+        "hunyuan3d-vae-v2-0/config.yaml",
+        "hunyuan3d-vae-v2-0/model.fp16.safetensors"
+      ],
+      "approx_size_gb": 5.0
+    },
+    "multi_view": {
+      "repo_id": "tencent/Hunyuan3D-2mv",
+      "url": "https://huggingface.co/tencent/Hunyuan3D-2mv",
+      "subfolders": [
+        "hunyuan3d-dit-v2-mv"
+      ],
+      "files": [
+        "hunyuan3d-dit-v2-mv/config.yaml",
+        "hunyuan3d-dit-v2-mv/model.fp16.safetensors"
+      ],
+      "approx_size_gb": 4.6
+    }
+  },
+  "default_install_dir": "~/.local/share/hunyuan3d-2",
+  "supported_backends": ["cuda", "mps", "cpu"]
+}

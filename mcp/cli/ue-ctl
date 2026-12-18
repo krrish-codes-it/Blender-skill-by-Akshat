@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""ue-ctl: Fast, zero-dependency CLI for Unreal Engine 5.9's native MCP server.
+
+Talks Streamable HTTP directly to http://127.0.0.1:8000/mcp (override via UE_MCP_URL
+or --url) so AI agents and developers can invoke any of UE 5.9's 119+ toolsets,
+click any Slate UI button by ref, run Unreal Python, or execute console commands
+directly from the terminal with zero screenshots and minimal token overhead.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from typing import Any
+
+DEFAULT_URL = os.environ.get("UE_MCP_URL", "http://127.0.0.1:8000/mcp")
+PROTOCOL_VERSION = "2025-03-26"
+
+
+class UEMcpClient:
+    def __init__(self, url: str = DEFAULT_URL, timeout: float = 30.0) -> None:
+        self.url = url
+        self.timeout = timeout
+        self.session_id: str | None = None
+        self._req_id = 0
+
+    def _post(self, payload: dict[str, Any], expect_response: bool = True) -> Any:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        if self.session_id:
+            headers["Mcp-Session-Id"] = self.session_id
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(self.url, data=data, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                sid = resp.headers.get("Mcp-Session-Id") or resp.headers.get("mcp-session-id")
+                if sid:
+                    self.session_id = sid
+                if not expect_response or resp.status == 202:
+                    return None
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                raw = resp.read().decode("utf-8", errors="replace").strip()
+                if not raw:
+                    return None
+                if "text/event-stream" in ctype or raw.startswith("event:") or raw.startswith("data:"):
+                    return self._parse_sse(raw)
+                return json.loads(raw)
+        except urllib.error.URLError as exc:
+            raise SystemExit(
+                f"ERROR: Could not connect to Unreal MCP at {self.url} ({exc.reason}).\n"
+                "In Unreal Editor 5.9, open Edit -> Editor Preferences -> search 'Model Context Protocol' -> click 'Start Server'."
+            )
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            raise SystemExit(f"HTTP {exc.code} from {self.url}: {body}")
+
+    @staticmethod
+    def _parse_sse(raw: str) -> Any:
+        last_json: Any = None
+        for line in raw.splitlines():
+            line = line.strip()
+            if line.startswith("data:"):
+                chunk = line[5:].strip()
+                if chunk and chunk != "[DONE]":
+                    try:
+                        last_json = json.loads(chunk)
+                    except json.JSONDecodeError:
+                        pass
+        return last_json
+
+    def initialize(self) -> dict[str, Any]:
+        self._req_id += 1
+        res = self._post(
+            {
+                "jsonrpc": "2.0",
+                "id": self._req_id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "ue-ctl", "version": "1.0.0"},
+                },
+            }
+        )
+        # Send initialized notification
+        self._post({"jsonrpc": "2.0", "method": "notifications/initialized"}, expect_response=False)
+        return res
+
+    def call_mcp_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        self._req_id += 1
+        res = self._post(
+            {
+                "jsonrpc": "2.0",
+                "id": self._req_id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments or {}},
+            }
+        )
+        if not isinstance(res, dict):
+            return res
+        if "error" in res:
+            raise SystemExit(f"MCP error: {json.dumps(res['error'], indent=2)}")
+        result = res.get("result", res)
+        content = result.get("content") if isinstance(result, dict) else None
+        if isinstance(content, list):
+            texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+            joined = "\n".join(t for t in texts if t)
+            if result.get("isError"):
+                raise SystemExit(f"Tool error:\n{joined or json.dumps(result, indent=2)}")
+            try:
+                return json.loads(joined)
+            except (json.JSONDecodeError, TypeError):
+                return joined if joined else result
+        return result
+
+
+def _print_out(data: Any, raw_json: bool = False) -> None:
+    if raw_json or isinstance(data, (dict, list)):
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+    else:
+        print(data)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="ue-ctl",
+        description="Direct CLI for Unreal Engine 5.9 native MCP server (zero-screenshot control).",
+    )
+    parser.add_argument("--url", default=DEFAULT_URL, help=f"MCP endpoint (default: {DEFAULT_URL})")
+    parser.add_argument("--timeout", type=float, default=60.0, help="HTTP timeout in seconds")
+    parser.add_argument("--json", dest="raw_json", action="store_true", help="Force JSON output")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("status", help="Check live Unreal MCP server connection and toolset count")
+
+    p_ts = sub.add_parser("toolsets", help="List registered Unreal toolsets (optional substring filter)")
+    p_ts.add_argument("filter", nargs="?", default="", help="Case-insensitive filter")
+
+    p_desc = sub.add_parser("describe", help="List tools inside one or more toolsets")
+    p_desc.add_argument("toolsets", nargs="+", help="Exact toolset name(s)")
+    p_desc.add_argument("--schemas", action="store_true", help="Include full input/output schemas")
+
+    p_schema = sub.add_parser("schema", help="Show exact input/output schema for specific tools")
+    p_schema.add_argument("tools", nargs="+", help="Full tool name(s), e.g. EditorToolset.ActorToolset.SpawnActor")
+
+    p_call = sub.add_parser("call", help="Invoke any Unreal tool directly via call_tool")
+    p_call.add_argument("tool_name", help="Tool name (Toolset.Tool or Tool with --toolset)")
+    p_call.add_argument("args", nargs="?", default="{}", help="JSON object of arguments")
+    p_call.add_argument("--toolset", default="", help="Optional toolset_name if omitted from tool_name")
+
+    p_py = sub.add_parser("py", help="Execute live Python inside Unreal Editor")
+    p_py.add_argument("code", nargs="?", help="Python code string")
+    p_py.add_argument("--file", dest="py_file", help="Path to a Python script file to execute")
+
+    p_cmd = sub.add_parser("cmd", help="Run an Unreal Engine console command")
+    p_cmd.add_argument("console_cmd", help="Console command string, e.g. 'stat fps'")
+
+    p_snap = sub.add_parser("ui-snapshot", help="Capture live Slate UI tree refs (no screenshot)")
+    p_snap.add_argument("ref", nargs="?", default="", help="Optional widget ref subtree root")
+    p_snap.add_argument("--depth", type=int, default=12, help="Max depth (default: 12)")
+
+    p_obs = sub.add_parser("ui-observe", help="Attach Slate observer to a window/panel ref")
+    p_obs.add_argument("ref", help="Widget ref to observe")
+
+    p_click = sub.add_parser("ui-click", help="Click any Unreal Editor Slate button/widget directly by ref")
+    p_click.add_argument("ref", help="Widget ref from ui-snapshot")
+
+    args = parser.parse_args(argv)
+    client = UEMcpClient(url=args.url, timeout=args.timeout)
+    init = client.initialize()
+
+    if args.command == "status":
+        info = init.get("result", {}) if isinstance(init, dict) else init
+        toolsets = client.call_mcp_tool("list_toolsets", {})
+        count = len(toolsets.splitlines()) if isinstance(toolsets, str) else len(toolsets)
+        _print_out(
+            {
+                "status": "connected",
+                "url": args.url,
+                "serverInfo": info.get("serverInfo"),
+                "protocolVersion": info.get("protocolVersion"),
+                "toolsetsCount": count,
+            },
+            raw_json=True,
+        )
+        return 0
+
+    if args.command == "toolsets":
+        data = client.call_mcp_tool("list_toolsets", {})
+        if args.filter:
+            q = args.filter.lower()
+            if isinstance(data, str):
+                lines = [ln for ln in data.splitlines() if q in ln.lower()]
+                print("\n".join(lines))
+                return 0
+            if isinstance(data, dict):
+                filtered = {k: v for k, v in data.items() if q in k.lower() or q in str(v).lower()}
+                _print_out(filtered, args.raw_json)
+                return 0
+            if isinstance(data, list):
+                filtered = [x for x in data if q in str(x).lower()]
+                _print_out(filtered, args.raw_json)
+                return 0
+        _print_out(data, args.raw_json)
+        return 0
+
+    if args.command == "describe":
+        data = client.call_mcp_tool(
+            "describe_toolsets",
+            {"toolset_names": args.toolsets, "include_schemas": bool(args.schemas)},
+        )
+        _print_out(data, args.raw_json)
+        return 0
+
+    if args.command == "schema":
+        data = client.call_mcp_tool("describe_tools", {"tool_names": args.tools})
+        _print_out(data, args.raw_json)
+        return 0
+
+    if args.command == "call":
+        try:
+            call_args = json.loads(args.args)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"Invalid JSON arguments: {exc}")
+        payload: dict[str, Any] = {"tool_name": args.tool_name, "arguments": call_args}
+        if args.toolset:
+            payload["toolset_name"] = args.toolset
+        data = client.call_mcp_tool("call_tool", payload)
+        _print_out(data, args.raw_json)
+        return 0
+
+    if args.command == "py":
+        code = open(args.py_file, "r", encoding="utf-8").read() if args.py_file else (args.code or "")
+        if not code.strip():
+            raise SystemExit("Provide Python code or --file <script.py>")
+        data = client.call_mcp_tool(
+            "call_tool",
+            {
+                "toolset_name": "editor_toolset.toolsets.python_scripting.PythonScriptingTools",
+                "tool_name": "execute_python",
+                "arguments": {"script": {"content": code}},
+            },
+        )
+        _print_out(data, args.raw_json)
+        return 0
+
+    if args.command == "cmd":
+        data = client.call_mcp_tool(
+            "call_tool",
+            {
+                "toolset_name": "Engine.ConsoleSubsystem",
+                "tool_name": "RunConsoleCommand",
+                "arguments": {"Command": args.console_cmd},
+            },
+        )
+        _print_out(data, args.raw_json)
+        return 0
+
+    if args.command == "ui-snapshot":
+        data = client.call_mcp_tool(
+            "call_tool",
+            {
+                "toolset_name": "SlateInspectorToolset.SlateInspectorToolset",
+                "tool_name": "Snapshot",
+                "arguments": {"Ref": args.ref, "MaxDepth": args.depth},
+            },
+        )
+        _print_out(data, args.raw_json)
+        return 0
+
+    if args.command == "ui-observe":
+        data = client.call_mcp_tool(
+            "call_tool",
+            {
+                "toolset_name": "SlateInspectorToolset.SlateInspectorToolset",
+                "tool_name": "Observe",
+                "arguments": {"Ref": args.ref},
+            },
+        )
+        _print_out(data, args.raw_json)
+        return 0
+
+    if args.command == "ui-click":
+        data = client.call_mcp_tool(
+            "call_tool",
+            {
+                "toolset_name": "SlateInspectorToolset.SlateInspectorToolset",
+                "tool_name": "Click",
+                "arguments": {"Ref": args.ref},
+            },
+        )
+        _print_out(data, args.raw_json)
+        return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

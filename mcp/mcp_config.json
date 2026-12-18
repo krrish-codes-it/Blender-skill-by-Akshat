@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "blender": {
+      "command": "uvx",
+      "args": [
+        "mcp-for-blender"
+      ]
+    },
+    "unreal-mcp": {
+      "url": "http://127.0.0.1:8000/mcp"
+    }
+  }
+}

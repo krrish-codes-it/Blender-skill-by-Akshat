@@ -1,0 +1,8 @@
+# Append to ~/.codex/config.toml (OpenAI Codex CLI)
+
+[mcp_servers.blender]
+command = "uvx"
+args = ["mcp-for-blender"]
+
+[mcp_servers."unreal-mcp"]
+url = "http://127.0.0.1:8000/mcp"

@@ -1,0 +1,15 @@
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+weights/
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.bin
+*.glb
+*.blend1
+.env
+.env.*
